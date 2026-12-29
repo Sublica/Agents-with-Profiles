@@ -321,7 +321,7 @@ async fn run() -> i32 {
             match event {
                 AgentEvent::MessageChunk { text } => {
                     eprint!("{text}");
-                    let _ = std::io::stderr().flush();
+                    let _stderr_closed = std::io::stderr().flush().is_err();
                 }
                 AgentEvent::ToolCall { summary, .. } => eprintln!("\n[tool] {summary}"),
                 AgentEvent::Plan { .. } => {}
@@ -337,7 +337,10 @@ async fn run() -> i32 {
     // The session's lane still holds an event sender; only its drop lets
     // the drainer's `recv` observe quiescence and exit.
     drop(session);
-    let _ = drainer.await;
+    if drainer.await.is_err() {
+        eprintln!("awp: event drain failed");
+        return 1;
+    }
     match outcome {
         Ok(outcome) => {
             // Session lanes deliver text through events (already streamed);
@@ -451,9 +454,9 @@ fn fixture_agent() -> i32 {
 
     let write = |value: Value| {
         let mut out = stdout.lock();
-        let _ = out.write_all(value.to_string().as_bytes());
-        let _ = out.write_all(b"\n");
-        let _ = out.flush();
+        if writeln!(out, "{value}").and_then(|()| out.flush()).is_err() {
+            std::process::exit(1);
+        }
     };
     let model_option = |current: &str| -> Value {
         json!({

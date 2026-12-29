@@ -6,8 +6,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets
-cargo clippy --all-targets --no-default-features -- -D warnings
-cargo test --all-targets --no-default-features
-cargo check --all-targets --no-default-features --features codex
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo clippy --locked --workspace --lib --bins --all-features -- -D warnings -D clippy::panic -D clippy::let_underscore_must_use
+cargo test --locked --all-targets
+cargo clippy --locked --all-targets --no-default-features -- -D warnings
+cargo test --locked --all-targets --no-default-features
+cargo check --locked --all-targets --no-default-features --features codex

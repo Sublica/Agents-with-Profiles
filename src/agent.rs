@@ -179,6 +179,23 @@ fn materialize(profile: &Profile, spec: &mut AgentSpec) {
     servers.extend(profile.mcp_servers.iter().cloned());
 }
 
+fn inert_spec() -> &'static AgentSpec {
+    static INERT: std::sync::OnceLock<AgentSpec> = std::sync::OnceLock::new();
+    INERT.get_or_init(|| AgentSpec {
+        id: String::new(),
+        client_name: None,
+        lane: LaneSpec::Cli(Box::default()),
+        command: a4aa::CommandSpec {
+            program: String::new(),
+            args: Vec::new(),
+            cwd: None,
+            env: a4aa::EnvPolicy::default(),
+        },
+        max_output_bytes: None,
+        seatbelted_permission: None,
+    })
+}
+
 impl VirtualAgent {
     /// Materialize `profile` onto every declared lane variant. `specs` is
     /// the agent's lane list in fallback order: primary first, then each
@@ -259,7 +276,12 @@ impl VirtualAgent {
     /// The effective spec after materialization — the primary lane variant,
     /// the same value a `resolve` call emits for foreign hosts.
     pub fn spec(&self) -> &AgentSpec {
-        &self.specs[0]
+        // The infallible accessor predates empty lane sets. This descriptor
+        // never enters the launch list and has no program or capabilities.
+        match self.specs.first() {
+            Some(spec) => spec,
+            None => inert_spec(),
+        }
     }
 
     /// Every lane variant in fallback order.
@@ -269,7 +291,7 @@ impl VirtualAgent {
 
     /// The primary lane this agent speaks.
     pub fn lane_kind(&self) -> LaneKind {
-        match &self.specs[0].lane {
+        match &self.spec().lane {
             LaneSpec::Acp { .. } => LaneKind::Acp,
             LaneSpec::Rpc(_) => LaneKind::Rpc,
             LaneSpec::Cli(_) => LaneKind::Cli,
@@ -279,7 +301,16 @@ impl VirtualAgent {
 
     /// Negotiated-static capability picture, straight from the adapter.
     pub fn capabilities(&self) -> Capabilities {
-        self.adapter(&self.specs[0], &ReservationSlot::default())
+        let Some(spec) = self.specs.first() else {
+            return Capabilities {
+                streaming: false,
+                cancellation: false,
+                session_resume: false,
+                permission_prompts: false,
+                detail: None,
+            };
+        };
+        self.adapter(spec, &ReservationSlot::default())
             .capabilities()
     }
 
@@ -955,7 +986,7 @@ impl EventRelay {
                                     Self::forward(&forwarding, &events, &probe, event);
                                 }
                             }
-                            let _ = ack.send(());
+                            let _receiver_closed = ack.send(()).is_err();
                         }
                         None => barriers_open = false,
                     },
@@ -994,7 +1025,7 @@ impl EventRelay {
                 evidence.billable.store(true, Ordering::Release);
             }
         }
-        let _ = events.send(event);
+        let _receiver_closed = events.send(event).is_err();
     }
 
     /// Open the next attempt's evidence window.
@@ -1009,7 +1040,7 @@ impl EventRelay {
     async fn flush(&self) {
         let (settled, wait) = tokio::sync::oneshot::channel();
         if self.flush.send(settled).is_ok() {
-            let _ = wait.await;
+            let _worker_closed = wait.await.is_err();
         }
     }
 
@@ -4634,8 +4665,9 @@ impl VirtualSession {
                                 // reading: only a prompt confirmed never
                                 // written may replay on the next lane.
                                 DispatchVerdict::Unconfirmed => {
-                                    let _ = session.read().await.close().await;
-                                    if probe.dispatched() {
+                                    if session.read().await.close().await.is_err()
+                                        || probe.dispatched()
+                                    {
                                         break 'lanes outcome;
                                     }
                                     true
@@ -5589,6 +5621,33 @@ impl VirtualSession {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn empty_specs_virtual_agent_never_panics_and_fails_closed() {
+        let agent = super::VirtualAgent::new(crate::profile::Profile::default(), Vec::new());
+        assert_eq!(agent.lane_specs(), []);
+        assert_eq!(agent.spec().id, "");
+        assert_eq!(agent.spec().command.program, "");
+        assert_eq!(agent.lane_kind(), a4aa::LaneKind::Cli);
+        assert_eq!(
+            agent.capabilities(),
+            a4aa::Capabilities {
+                streaming: false,
+                cancellation: false,
+                session_resume: false,
+                permission_prompts: false,
+                detail: None,
+            }
+        );
+
+        let (events_tx, _events_rx) = tokio::sync::mpsc::unbounded_channel();
+        let Err(open_err) = agent
+            .open_session(SessionRequest::default(), events_tx)
+            .await
+        else {
+            panic!("zero-lane virtual agent must refuse session open");
+        };
+        assert_eq!(open_err.code, "agent_unavailable");
+    }
     fn probed_probe() -> Arc<DispatchProbe> {
         DispatchProbe::new(
             None,

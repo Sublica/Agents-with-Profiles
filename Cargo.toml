@@ -102,3 +102,13 @@ yaml-rust2 = "0.13.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 # Adapter-specific tests live behind the matching feature, so a trimmed test
 # build never compiles an adapter the selected feature set did not ask for.
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+panic_in_result_fn = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"

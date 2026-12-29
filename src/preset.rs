@@ -143,7 +143,7 @@ pub fn instantiate(preset_id: &str, profile_id: &str) -> Result<PresetUnit, Pres
         id: preset_id.to_owned(),
     })?;
     Ok(PresetUnit {
-        agent: agent_entry(preset),
+        agent: agent_entry(preset)?,
         profile: profile_patch(preset, profile_id),
         preset,
     })
@@ -174,9 +174,9 @@ pub fn apply_preset(
     Ok(unit.preset)
 }
 
-fn agent_entry(preset: &AgentPreset) -> AgentEntry {
+fn agent_entry(preset: &AgentPreset) -> Result<AgentEntry, PresetError> {
     let agent_id = agent_id(preset);
-    let mut entry = entry_from_card(preset.id, &agent_id);
+    let mut entry = entry_from_card(preset.id, &agent_id)?;
     entry.spec.client_name = Some(preset.label.to_owned());
     apply_command(&mut entry.spec, preset);
     for alternate in &mut entry.alternates {
@@ -184,7 +184,7 @@ fn agent_entry(preset: &AgentPreset) -> AgentEntry {
         apply_program(alternate, preset);
         apply_env(alternate, preset.required_env);
     }
-    entry
+    Ok(entry)
 }
 
 /// A preset's backing agent carries the auto-lane policy name, never the
@@ -193,9 +193,9 @@ fn agent_id(preset: &AgentPreset) -> String {
     format!("{}-auto", preset.id)
 }
 
-fn entry_from_card(id: &str, agent_id: &str) -> AgentEntry {
-    let card = crate::dialects::card(id)
-        .unwrap_or_else(|| panic!("preset id {id} must match an A4AA card"));
+fn entry_from_card(id: &str, agent_id: &str) -> Result<AgentEntry, PresetError> {
+    let unknown = || PresetError::Unknown { id: id.to_owned() };
+    let card = crate::dialects::card(id).ok_or_else(unknown)?;
     // Presets run headless inside the workspace this layer dispatches —
     // the custody host's own workspace and environment grants, so
     // trusted-workspace argv (cursor's --trust) and InheritAll
@@ -207,11 +207,11 @@ fn entry_from_card(id: &str, agent_id: &str) -> AgentEntry {
             set: BTreeMap::new(),
         };
     }
-    let spec = specs.remove(0);
-    AgentEntry {
-        spec,
-        alternates: specs,
-    }
+    let mut specs = specs.into_iter();
+    Ok(AgentEntry {
+        spec: specs.next().ok_or_else(unknown)?,
+        alternates: specs.collect(),
+    })
 }
 
 fn apply_command(spec: &mut AgentSpec, preset: &AgentPreset) {
@@ -287,6 +287,16 @@ mod tests {
     fn ids_cover_headless_agents_in_use() {
         let ids: Vec<_> = ids().collect();
         assert_eq!(ids, ["codex", "cursor", "dsh", "hermes", "opencode", "pi"]);
+    }
+
+    #[test]
+    fn entry_from_card_maps_missing_card_to_unknown_without_panicking() {
+        assert_eq!(
+            entry_from_card("no-such-card", "no-such-card-auto"),
+            Err(PresetError::Unknown {
+                id: "no-such-card".to_owned(),
+            })
+        );
     }
 
     #[test]
